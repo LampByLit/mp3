@@ -7,10 +7,10 @@ from symbolic import SymbolicSketch
 
 def emit_symbolic(sketch: SymbolicSketch, title: str) -> str:
     bpm = sketch.bpm
-    cpm = bpm / 4.0
+    cpm = round(bpm / 4.0, 3)
     cycles = sketch.cycles
     drums_esc = sketch.drums.replace('"', '\\"')
-    bass_inner = sketch.bass.replace(" ", " ")
+    bass_tokens = sketch.bass.split()
 
     return f"""// @title {title}
 // @tempo {bpm}
@@ -24,20 +24,20 @@ const drums = s("{drums_esc}")
   .gain(0.82)
   .crush(10);
 
-const bass = note("<{bass_inner}>")
+const bass = note("<{' '.join(bass_tokens)}>")
   .s("sawtooth")
   .lpf(420)
   .gain(0.48)
   .crush(8);
 
-const other = note("~")
+const other = n("0 2 4 7")
+  .scale("c4:minor")
   .s("triangle")
-  .gain(0.22)
+  .gain(0.12)
   .lpf(2000)
-  .delay(0.2)
-  .delaytime(0.375);
+  .slow(4);
 
-arrange([
+arrange(
   [{cycles}, stack(drums, bass, other)],
-])
+);
 """
