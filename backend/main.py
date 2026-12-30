@@ -1,4 +1,4 @@
-"""MP3 → demix → Strudel zip + copypasta. Stateless; temp dirs deleted each request."""
+"""MP3 → demix → Strudel. End users get working HTTPS stem URLs + playable code."""
 
 from __future__ import annotations
 
@@ -11,13 +11,14 @@ import tempfile
 import threading
 from pathlib import Path
 
-from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from pipeline import DEFAULT_BPM, process_upload
-from strudel_emit import build_player_code
+from pipeline import DEFAULT_BPM, build_zip, process_upload
+from stem_jobs import TTL_SEC, create_job, hosted_sample_urls, job_stem_path
+from strudel_emit import build_copypasta_code, build_player_code
 
 ROOT = Path(__file__).resolve().parent.parent
 FRONTEND = ROOT / "frontend"
@@ -38,6 +39,14 @@ def _slug(name: str) -> str:
     return _SAFE_NAME.sub("-", base).strip("-")[:80] or "track"
 
 
+def _public_origin(request: Request) -> str:
+    proto = request.headers.get("x-forwarded-proto", request.url.scheme)
+    host = request.headers.get("x-forwarded-host") or request.headers.get("host") or ""
+    if not host:
+        return str(request.base_url).rstrip("/")
+    return f"{proto}://{host}"
+
+
 def _validate_upload(filename: str | None) -> None:
     if not filename:
         raise HTTPException(400, "Missing filename")
@@ -46,15 +55,65 @@ def _validate_upload(filename: str | None) -> None:
         raise HTTPException(400, "Use MP3, WAV, or M4A")
 
 
+def _finish_conversion(
+    request: Request,
+    *,
+    title: str,
+    slug: str,
+    stem_dir: Path,
+    duration_sec: float,
+    cycles: int,
+) -> dict:
+    origin = _public_origin(request)
+    job_id = create_job(stem_dir)
+    urls = hosted_sample_urls(origin, job_id)
+    zip_bytes = build_zip(
+        stem_dir,
+        title=title,
+        bpm=DEFAULT_BPM,
+        cycles=cycles,
+        duration_sec=duration_sec,
+        hosted_urls=urls,
+    )
+    code = build_copypasta_code(
+        bpm=DEFAULT_BPM,
+        title=title,
+        cycles=cycles,
+        duration_sec=duration_sec,
+        hosted_urls=urls,
+    )
+    return {
+        "title": title,
+        "bpm": DEFAULT_BPM,
+        "cycles": cycles,
+        "durationSec": round(duration_sec, 2),
+        "code": code,
+        "playCode": code,
+        "jobId": job_id,
+        "stemsExpireSec": TTL_SEC,
+        "zipBase64": base64.standard_b64encode(zip_bytes).decode("ascii"),
+        "zipName": f"{slug}-strudel.zip",
+    }
+
+
 @app.get("/api/health")
 def health() -> dict[str, str]:
     return {"status": "ok"}
 
 
+@app.get("/api/jobs/{job_id}/stems/{filename}")
+def serve_stem(job_id: str, filename: str) -> FileResponse:
+    path = job_stem_path(job_id, filename)
+    if path is None:
+        raise HTTPException(404, "Stem expired or not found — convert again")
+    return FileResponse(path, media_type="audio/wav", filename=filename)
+
+
 @app.post("/api/convert")
-async def convert(file: UploadFile = File(...)) -> JSONResponse:
+async def convert(request: Request, file: UploadFile = File(...)) -> JSONResponse:
     _validate_upload(file.filename)
     title = Path(file.filename).stem
+    slug = _slug(file.filename)
     tmp = Path(tempfile.mkdtemp(prefix="mp3strudel-"))
     try:
         suffix = Path(file.filename).suffix or ".mp3"
@@ -64,21 +123,16 @@ async def convert(file: UploadFile = File(...)) -> JSONResponse:
             raise HTTPException(413, "Max upload 80 MB for now")
         dest.write_bytes(data)
 
-        zip_bytes, copy_code, duration_sec, cycles = process_upload(
-            dest, title=title, bpm=DEFAULT_BPM
+        duration_sec, cycles, stem_dir = process_upload(dest, title=title, bpm=DEFAULT_BPM)
+        payload = _finish_conversion(
+            request,
+            title=title,
+            slug=slug,
+            stem_dir=stem_dir,
+            duration_sec=duration_sec,
+            cycles=cycles,
         )
-
-        return JSONResponse(
-            {
-                "title": title,
-                "bpm": DEFAULT_BPM,
-                "cycles": cycles,
-                "durationSec": round(duration_sec, 2),
-                "code": copy_code,
-                "zipBase64": base64.standard_b64encode(zip_bytes).decode("ascii"),
-                "zipName": f"{_slug(file.filename)}-strudel.zip",
-            }
-        )
+        return JSONResponse(payload)
     except HTTPException:
         raise
     except Exception as e:
@@ -88,7 +142,7 @@ async def convert(file: UploadFile = File(...)) -> JSONResponse:
 
 
 @app.post("/api/convert/stream")
-async def convert_stream(file: UploadFile = File(...)) -> StreamingResponse:
+async def convert_stream(request: Request, file: UploadFile = File(...)) -> StreamingResponse:
     _validate_upload(file.filename)
     title = Path(file.filename).stem
     slug = _slug(file.filename)
@@ -100,6 +154,7 @@ async def convert_stream(file: UploadFile = File(...)) -> StreamingResponse:
     suffix = Path(file.filename).suffix or ".mp3"
     dest = tmp / f"input{suffix}"
     dest.write_bytes(data)
+    origin_request = request
 
     events: queue.Queue[str | None] = queue.Queue()
 
@@ -127,20 +182,21 @@ async def convert_stream(file: UploadFile = File(...)) -> StreamingResponse:
                     }
                 )
 
-            zip_bytes, copy_code, duration_sec, cycles = process_upload(
+            duration_sec, cycles, stem_dir = process_upload(
                 dest, title=title, bpm=DEFAULT_BPM, on_progress=on_progress
             )
             push(
                 {
                     "event": "done",
                     "pct": 100,
-                    "title": title,
-                    "bpm": DEFAULT_BPM,
-                    "cycles": cycles,
-                    "durationSec": round(duration_sec, 2),
-                    "code": copy_code,
-                    "zipBase64": base64.standard_b64encode(zip_bytes).decode("ascii"),
-                    "zipName": f"{slug}-strudel.zip",
+                    **_finish_conversion(
+                        origin_request,
+                        title=title,
+                        slug=slug,
+                        stem_dir=stem_dir,
+                        duration_sec=duration_sec,
+                        cycles=cycles,
+                    ),
                 }
             )
         except Exception as e:
@@ -163,7 +219,7 @@ async def convert_stream(file: UploadFile = File(...)) -> StreamingResponse:
 
 @app.post("/api/player-code")
 async def player_code(body: dict) -> JSONResponse:
-    """Build Strudel with blob/http URLs for the embedded player."""
+    """Legacy: same as playCode in /convert response."""
     urls = body.get("sampleUrls") or {}
     bpm = float(body.get("bpm") or DEFAULT_BPM)
     cycles = int(body.get("cycles") or 32)

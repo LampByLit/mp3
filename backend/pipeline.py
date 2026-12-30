@@ -9,7 +9,7 @@ import zipfile
 from collections.abc import Callable
 from pathlib import Path
 
-from strudel_emit import STEM_KEYS, wav_duration_sec, cycles_for_duration, build_copypasta_code, write_bundle_files
+from strudel_emit import STEM_KEYS, wav_duration_sec, cycles_for_duration, write_bundle_files
 
 DEFAULT_BPM = 120.0
 _DEMUCS_PCT = re.compile(r"(\d+)%\|")
@@ -89,6 +89,7 @@ def build_zip(
     bpm: float = DEFAULT_BPM,
     cycles: int = 32,
     duration_sec: float = 0.0,
+    hosted_urls: dict[str, str] | None = None,
 ) -> bytes:
     bundle = stem_dir.parent / "bundle"
     if bundle.exists():
@@ -98,7 +99,14 @@ def build_zip(
     stems_dest.mkdir()
     for name in STEM_KEYS:
         shutil.copy2(stem_dir / f"{name}.wav", stems_dest / f"{name}.wav")
-    write_bundle_files(bundle, bpm=bpm, title=title, cycles=cycles, duration_sec=duration_sec)
+    write_bundle_files(
+        bundle,
+        bpm=bpm,
+        title=title,
+        cycles=cycles,
+        duration_sec=duration_sec,
+        hosted_urls=hosted_urls,
+    )
     readme = bundle / "README.txt"
     readme.write_text(
         "song.strudel.js — paste into https://strudel.cc (set BASE to your hosted stems/ URL)\n"
@@ -122,7 +130,7 @@ def process_upload(
     title: str,
     bpm: float = DEFAULT_BPM,
     on_progress: ProgressFn | None = None,
-) -> tuple[bytes, str, float, int]:
+) -> tuple[float, int, Path]:
     def emit(pct: int, stage: str, message: str) -> None:
         if on_progress:
             on_progress(pct, stage, message)
@@ -139,12 +147,6 @@ def process_upload(
     emit(89, "packaging", "Measuring stems and writing Strudel…")
     duration_sec = wav_duration_sec(stem_dir / "drums.wav")
     cycles = cycles_for_duration(duration_sec, bpm)
-    code = build_copypasta_code(
-        bpm=bpm, title=title, cycles=cycles, duration_sec=duration_sec
-    )
-    emit(93, "packaging", "Creating zip bundle…")
-    zip_bytes = build_zip(
-        stem_dir, title=title, bpm=bpm, cycles=cycles, duration_sec=duration_sec
-    )
+    emit(93, "packaging", "Preparing download…")
     emit(98, "packaging", "Finishing…")
-    return zip_bytes, code, duration_sec, cycles
+    return duration_sec, cycles, stem_dir

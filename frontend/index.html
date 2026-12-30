@@ -15,7 +15,6 @@
       rel="stylesheet"
     />
     <script src="https://unpkg.com/@strudel/repl@1.2.3"></script>
-    <script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
     <style>
       :root {
         color-scheme: dark;
@@ -385,7 +384,7 @@
         </article>
 
         <article class="card" id="codePanel">
-          <h2 class="card-label">Strudel export (needs hosted stems — see comments)</h2>
+          <h2 class="card-label">Strudel — copy into strudel.cc or play below</h2>
           <div class="card-body">
             <textarea id="code" readonly spellcheck="false"></textarea>
           </div>
@@ -423,7 +422,6 @@
 
       let zipBlob = null;
       let zipName = "song-strudel.zip";
-      let stemUrls = [];
       let snackTimer;
 
       function setStatus(msg, isError = false) {
@@ -563,34 +561,10 @@
         replHost.appendChild(el);
       }
 
-      async function buildPlayerCode(meta) {
-        const sampleUrls = {
-          drums: stemUrls.find((s) => s.key === "drums")?.url,
-          bass: stemUrls.find((s) => s.key === "bass")?.url,
-          other: stemUrls.find((s) => s.key === "other")?.url,
-          vocals: stemUrls.find((s) => s.key === "vocals")?.url,
-        };
-        const res = await fetch("/api/player-code", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            sampleUrls,
-            bpm: meta.bpm,
-            cycles: meta.cycles,
-            title: meta.title,
-          }),
-        });
-        if (!res.ok) throw new Error(await res.text());
-        const { code } = await res.json();
-        return code;
-      }
-
       convertBtn.addEventListener("click", async () => {
         const file = fileInput.files?.[0];
         if (!file) return;
 
-        stemUrls.forEach((s) => URL.revokeObjectURL(s.url));
-        stemUrls = [];
         zipBlob = null;
         downloadBtn.disabled = true;
         copyBtn.disabled = true;
@@ -608,25 +582,17 @@
           zipBlob = new Blob([bin], { type: "application/zip" });
           zipName = data.zipName || "song-strudel.zip";
 
-          const zip = await JSZip.loadAsync(bin);
-          for (const key of ["drums", "bass", "other", "vocals"]) {
-            const entry = zip.file(`stems/${key}.wav`);
-            if (!entry) continue;
-            const wav = await entry.async("blob");
-            stemUrls.push({ key, url: URL.createObjectURL(wav) });
-          }
-
-          codeEl.value = data.code;
+          codeEl.value = data.playCode || data.code;
           downloadBtn.disabled = false;
           copyBtn.disabled = false;
           openStrudelBtn.disabled = false;
 
-          const playerCode = await buildPlayerCode(data);
-          mountRepl(playerCode);
+          mountRepl(data.playCode || data.code);
           resultsEl.hidden = false;
           progressPanel.hidden = true;
-          setStatus("");
-          snack("Ready");
+          const mins = Math.round((data.stemsExpireSec || 3600) / 60);
+          setStatus(`Stems hosted ~${mins} min — player and strudel.cc copy use live URLs.`);
+          snack("Ready — press play in the editor");
         } catch (e) {
           setStatus(e.message || String(e), true);
           setProgress({

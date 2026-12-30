@@ -53,26 +53,34 @@ def build_copypasta_code(
     title: str = "Imported track",
     cycles: int = 32,
     duration_sec: float = 0.0,
+    hosted_urls: dict[str, str] | None = None,
 ) -> str:
-    """Portable Strudel: set BASE to a public URL of the zip stems/ folder."""
+    """Strudel for strudel.cc — use hosted_urls (HTTPS wav) or zip + manual hosting."""
     cpm = bpm / 4.0
     dur_note = f"{duration_sec:.1f}s" if duration_sec else "full track"
     lines = [
         f"// @title {title}",
         f"// @tempo {int(bpm) if bpm == int(bpm) else bpm}",
         f"// @length {cycles} cycles (~{dur_note} at default BPM)",
-        "// EXPORT ONLY — silent until samples load from a real URL.",
-        "// 1. Upload stems/*.wav from the zip to HTTPS (or strudel.cc → Sounds → import folder)",
-        "// 2. Set BASE to that folder URL (trailing slash), then evaluate",
-        'const BASE = "https://REPLACE_WITH_YOUR_STEM_FOLDER_URL/";',
-        "",
-        f"setcpm({cpm});",
-        "",
-        "await samples({",
+    ]
+    if hosted_urls:
+        lines.append("// Stems hosted on the converter (~1 hour). Paste into strudel.cc and play.")
+    else:
+        lines.extend(
+            [
+                "// Offline zip: upload stems/*.wav somewhere public, or strudel.cc → Sounds → import folder.",
+                "// Then paste full HTTPS URLs into await samples({ ... }) below.",
+            ]
+        )
+    lines.extend(["", f"setcpm({cpm});", "", "await samples({"])
     for key in STEM_KEYS:
         name = SAMPLE_NAMES[key]
-        lines.append(f'  {name}: "{key}.wav",')
-    lines.append("}, BASE);")
+        if hosted_urls and key in hosted_urls:
+            url = hosted_urls[key].replace("\\", "\\\\").replace('"', '\\"')
+            lines.append(f'  {name}: "{url}",')
+        else:
+            lines.append(f'  {name}: "PASTE_HTTPS_URL_FOR_{key}.wav",')
+    lines.append("});")
     lines.append("")
     lines.extend(_stack_pattern(cycles))
     lines.append("")
@@ -110,13 +118,20 @@ def write_bundle_files(
     title: str,
     cycles: int,
     duration_sec: float,
+    hosted_urls: dict[str, str] | None = None,
 ) -> Path:
     out_dir.mkdir(parents=True, exist_ok=True)
     stems = out_dir / "stems"
     stems.mkdir(exist_ok=True)
     copy_path = out_dir / "song.strudel.js"
     copy_path.write_text(
-        build_copypasta_code(bpm=bpm, title=title, cycles=cycles, duration_sec=duration_sec),
+        build_copypasta_code(
+            bpm=bpm,
+            title=title,
+            cycles=cycles,
+            duration_sec=duration_sec,
+            hosted_urls=hosted_urls,
+        ),
         encoding="utf-8",
     )
     json_path = out_dir / "strudel.json"
