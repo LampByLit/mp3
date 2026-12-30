@@ -11,9 +11,9 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-# CPU torch + demucs (large image; GPU optional later)
+# CPU torch + demucs (numpy must be present before demucs/torch import paths)
 RUN pip install --no-cache-dir torch torchaudio --index-url https://download.pytorch.org/whl/cpu \
-    && pip install --no-cache-dir demucs
+    && pip install --no-cache-dir "demucs>=4.0.0"
 
 COPY backend ./backend
 COPY frontend ./frontend
