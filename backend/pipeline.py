@@ -2,35 +2,20 @@
 
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 import zipfile
+from collections.abc import Callable
 from pathlib import Path
 
 from strudel_emit import STEM_KEYS, wav_duration_sec, cycles_for_duration, build_copypasta_code, write_bundle_files
 
 DEFAULT_BPM = 120.0
+_DEMUCS_PCT = re.compile(r"(\d+)%\|")
 
 
-def run_demucs(input_path: Path, work_dir: Path) -> Path:
-    """Run Demucs; return folder containing drums.wav, bass.wav, other.wav, vocals.wav."""
-    out_root = work_dir / "demucs_out"
-    out_root.mkdir(parents=True, exist_ok=True)
-    cmd = [
-        "python",
-        "-m",
-        "demucs.separate",
-        "-n",
-        "htdemucs",
-        "--out",
-        str(out_root),
-        str(input_path),
-    ]
-    proc = subprocess.run(cmd, capture_output=True, text=True)
-    if proc.returncode != 0:
-        raise RuntimeError(
-            f"Demucs failed (code {proc.returncode}):\n{proc.stderr or proc.stdout}"
-        )
+def _resolve_stem_dir(out_root: Path) -> Path:
     model_dir = out_root / "htdemucs"
     if not model_dir.is_dir():
         children = list(out_root.iterdir())
@@ -47,6 +32,55 @@ def run_demucs(input_path: Path, work_dir: Path) -> Path:
         if not wav.is_file():
             raise RuntimeError(f"Missing stem: {wav}")
     return stem_dir
+
+
+def run_demucs(
+    input_path: Path,
+    work_dir: Path,
+    on_progress: Callable[[int, str], None] | None = None,
+) -> Path:
+    """Run Demucs; return folder containing drums.wav, bass.wav, other.wav, vocals.wav."""
+    out_root = work_dir / "demucs_out"
+    out_root.mkdir(parents=True, exist_ok=True)
+    cmd = [
+        "python",
+        "-m",
+        "demucs.separate",
+        "-n",
+        "htdemucs",
+        "--out",
+        str(out_root),
+        str(input_path),
+    ]
+    if on_progress:
+        on_progress(0, "Loading model and separating stems…")
+    proc = subprocess.Popen(
+        cmd,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        text=True,
+        bufsize=1,
+    )
+    assert proc.stderr is not None
+    stderr_tail: list[str] = []
+    for line in proc.stderr:
+        stderr_tail.append(line.rstrip())
+        if len(stderr_tail) > 40:
+            stderr_tail.pop(0)
+        m = _DEMUCS_PCT.search(line)
+        if m and on_progress:
+            on_progress(int(m.group(1)), line.strip()[:140])
+        elif on_progress and line.strip():
+            low = line.lower()
+            if "download" in low or "loading" in low:
+                on_progress(0, line.strip()[:140])
+    proc.wait()
+    if proc.returncode != 0:
+        detail = "\n".join(stderr_tail)
+        raise RuntimeError(
+            f"Demucs failed (code {proc.returncode}):\n{detail}"
+        )
+    return _resolve_stem_dir(out_root)
 
 
 def build_zip(
@@ -80,17 +114,37 @@ def build_zip(
     return zip_path.read_bytes()
 
 
+ProgressFn = Callable[[int, str, str], None]
+
+
 def process_upload(
-    input_path: Path, title: str, bpm: float = DEFAULT_BPM
+    input_path: Path,
+    title: str,
+    bpm: float = DEFAULT_BPM,
+    on_progress: ProgressFn | None = None,
 ) -> tuple[bytes, str, float, int]:
+    def emit(pct: int, stage: str, message: str) -> None:
+        if on_progress:
+            on_progress(pct, stage, message)
+
     work = input_path.parent
-    stem_dir = run_demucs(input_path, work)
+
+    def demucs_progress(demucs_pct: int, message: str) -> None:
+        # Map Demucs 0–100 → overall 12–88
+        overall = 12 + int(demucs_pct * 0.76)
+        emit(overall, "demucs", message or f"Separating stems… {demucs_pct}%")
+
+    emit(10, "demucs", "Starting Demucs (CPU — often several minutes)…")
+    stem_dir = run_demucs(input_path, work, on_progress=demucs_progress)
+    emit(89, "packaging", "Measuring stems and writing Strudel…")
     duration_sec = wav_duration_sec(stem_dir / "drums.wav")
     cycles = cycles_for_duration(duration_sec, bpm)
     code = build_copypasta_code(
         bpm=bpm, title=title, cycles=cycles, duration_sec=duration_sec
     )
+    emit(93, "packaging", "Creating zip bundle…")
     zip_bytes = build_zip(
         stem_dir, title=title, bpm=bpm, cycles=cycles, duration_sec=duration_sec
     )
+    emit(98, "packaging", "Finishing…")
     return zip_bytes, code, duration_sec, cycles

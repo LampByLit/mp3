@@ -162,33 +162,62 @@
         display: none;
       }
 
-      .progress {
+      .progress-panel {
         margin-top: 24px;
-        height: 4px;
-        border-radius: 2px;
+        text-align: left;
+      }
+
+      .progress-panel[hidden] {
+        display: none !important;
+      }
+
+      .progress-head {
+        display: flex;
+        justify-content: space-between;
+        align-items: baseline;
+        gap: 12px;
+        margin-bottom: 8px;
+        font-size: 13px;
+      }
+
+      .progress-stage {
+        color: var(--md-sys-color-on-surface);
+        font-weight: 500;
+      }
+
+      .progress-pct {
+        color: var(--md-sys-color-primary);
+        font-variant-numeric: tabular-nums;
+      }
+
+      .progress {
+        height: 8px;
+        border-radius: 4px;
         background: var(--md-sys-color-surface-container-high);
         overflow: hidden;
       }
 
-      .progress[hidden] {
-        display: none !important;
-      }
-
       .progress-bar {
         height: 100%;
-        width: 30%;
+        width: 0%;
         background: var(--md-sys-color-primary);
-        border-radius: 2px;
-        animation: indeterminate 1.2s ease-in-out infinite;
+        border-radius: 4px;
+        transition: width 0.35s ease;
       }
 
-      @keyframes indeterminate {
-        0% {
-          transform: translateX(-100%);
-        }
-        100% {
-          transform: translateX(350%);
-        }
+      .progress-detail {
+        margin: 8px 0 0;
+        font-size: 12px;
+        line-height: 16px;
+        color: var(--md-sys-color-on-surface-variant);
+        min-height: 32px;
+      }
+
+      .progress-elapsed {
+        margin: 4px 0 0;
+        font-size: 11px;
+        color: var(--md-sys-color-outline);
+        font-variant-numeric: tabular-nums;
       }
 
       .status {
@@ -302,8 +331,16 @@
           <button type="button" class="btn btn-filled" id="convert" disabled>Convert</button>
         </div>
         <p class="file-name" id="fileName"></p>
-        <div class="progress" id="progress" hidden>
-          <div class="progress-bar"></div>
+        <div class="progress-panel" id="progressPanel" hidden aria-live="polite">
+          <div class="progress-head">
+            <span class="progress-stage" id="progressStage">Working</span>
+            <span class="progress-pct" id="progressPct">0%</span>
+          </div>
+          <div class="progress">
+            <div class="progress-bar" id="progressBar"></div>
+          </div>
+          <p class="progress-detail" id="progressDetail"></p>
+          <p class="progress-elapsed" id="progressElapsed"></p>
         </div>
         <p id="status" class="status" aria-live="polite"></p>
       </section>
@@ -369,8 +406,20 @@
       const resultsEl = document.getElementById("results");
       const replHost = document.getElementById("replHost");
       const fileNameEl = document.getElementById("fileName");
-      const progressEl = document.getElementById("progress");
+      const progressPanel = document.getElementById("progressPanel");
+      const progressStage = document.getElementById("progressStage");
+      const progressPct = document.getElementById("progressPct");
+      const progressBar = document.getElementById("progressBar");
+      const progressDetail = document.getElementById("progressDetail");
+      const progressElapsed = document.getElementById("progressElapsed");
       const snackbarEl = document.getElementById("snackbar");
+
+      const STAGE_LABELS = {
+        upload: "Uploading",
+        prepare: "Preparing",
+        demucs: "Separating stems",
+        packaging: "Building Strudel",
+      };
 
       let zipBlob = null;
       let zipName = "song-strudel.zip";
@@ -389,10 +438,116 @@
         snackTimer = setTimeout(() => snackbarEl.classList.remove("show"), 2200);
       }
 
+      let elapsedTimer = null;
+      let convertStartedAt = 0;
+
+      function formatElapsed(ms) {
+        const s = Math.floor(ms / 1000);
+        const m = Math.floor(s / 60);
+        const r = s % 60;
+        return m > 0 ? `${m}m ${r}s elapsed` : `${r}s elapsed`;
+      }
+
+      function setProgress({ pct, stage, message }) {
+        progressPanel.hidden = false;
+        const p = Math.max(0, Math.min(100, pct ?? 0));
+        progressBar.style.width = `${p}%`;
+        progressPct.textContent = `${Math.round(p)}%`;
+        progressStage.textContent = STAGE_LABELS[stage] || stage || "Working";
+        if (message) progressDetail.textContent = message;
+      }
+
       function setBusy(busy) {
-        progressEl.hidden = !busy;
+        if (busy) {
+          progressPanel.hidden = false;
+          convertStartedAt = Date.now();
+          clearInterval(elapsedTimer);
+          elapsedTimer = setInterval(() => {
+            progressElapsed.textContent = formatElapsed(Date.now() - convertStartedAt);
+          }, 1000);
+          progressElapsed.textContent = "0s elapsed";
+        } else {
+          clearInterval(elapsedTimer);
+          elapsedTimer = null;
+        }
         convertBtn.disabled = busy || !fileInput.files?.length;
         fileInput.disabled = busy;
+      }
+
+      function convertWithStream(file) {
+        return new Promise((resolve, reject) => {
+          const xhr = new XMLHttpRequest();
+          const fd = new FormData();
+          fd.append("file", file);
+          let ndjsonTail = "";
+          let responseOffset = 0;
+          let donePayload = null;
+          let failed = false;
+
+          function handle(ev) {
+            if (ev.event === "progress") {
+              setProgress(ev);
+            } else if (ev.event === "done") {
+              donePayload = ev;
+              setProgress({ pct: 100, stage: "packaging", message: "Done" });
+            } else if (ev.event === "error") {
+              failed = true;
+              reject(new Error(ev.message || "Conversion failed"));
+            }
+          }
+
+          function ingest(chunk, final) {
+            ndjsonTail += chunk;
+            const lines = ndjsonTail.split("\n");
+            if (final) {
+              for (const line of lines) {
+                if (!line.trim()) continue;
+                handle(JSON.parse(line));
+              }
+              ndjsonTail = "";
+              return;
+            }
+            ndjsonTail = lines.pop() || "";
+            for (const line of lines) {
+              if (!line.trim()) continue;
+              handle(JSON.parse(line));
+            }
+          }
+
+          function drainResponse() {
+            const text = xhr.responseText;
+            const chunk = text.slice(responseOffset);
+            responseOffset = text.length;
+            if (chunk) ingest(chunk, false);
+          }
+
+          xhr.upload.onprogress = (e) => {
+            if (e.lengthComputable) {
+              const pct = Math.round((e.loaded / e.total) * 8);
+              setProgress({
+                pct,
+                stage: "upload",
+                message: `Uploading… ${Math.round((e.loaded / e.total) * 100)}%`,
+              });
+            } else {
+              setProgress({ pct: 2, stage: "upload", message: "Uploading…" });
+            }
+          };
+
+          xhr.onprogress = drainResponse;
+          xhr.onload = () => {
+            ingest(xhr.responseText.slice(responseOffset), true);
+            if (failed) return;
+            if (xhr.status >= 200 && xhr.status < 300 && donePayload) {
+              resolve(donePayload);
+            } else if (!donePayload) {
+              reject(new Error(xhr.responseText || xhr.statusText || "Conversion failed"));
+            }
+          };
+          xhr.onerror = () => reject(new Error("Network error — check connection or Railway timeout"));
+          xhr.open("POST", "/api/convert/stream");
+          xhr.send(fd);
+        });
       }
 
       fileInput.addEventListener("change", () => {
@@ -443,16 +598,11 @@
         resultsEl.hidden = true;
 
         setBusy(true);
-        setStatus("Separating stems — may take a few minutes");
-
-        const fd = new FormData();
-        fd.append("file", file);
+        setStatus("");
+        setProgress({ pct: 0, stage: "upload", message: "Starting…" });
 
         try {
-          const res = await fetch("/api/convert", { method: "POST", body: fd });
-          const text = await res.text();
-          if (!res.ok) throw new Error(text || res.statusText);
-          const data = JSON.parse(text);
+          const data = await convertWithStream(file);
 
           const bin = Uint8Array.from(atob(data.zipBase64), (c) => c.charCodeAt(0));
           zipBlob = new Blob([bin], { type: "application/zip" });
@@ -474,10 +624,16 @@
           const playerCode = await buildPlayerCode(data);
           mountRepl(playerCode);
           resultsEl.hidden = false;
+          progressPanel.hidden = true;
           setStatus("");
           snack("Ready");
         } catch (e) {
           setStatus(e.message || String(e), true);
+          setProgress({
+            pct: progressBar.style.width ? parseFloat(progressBar.style.width) : 0,
+            stage: "demucs",
+            message: String(e.message || e),
+          });
         } finally {
           setBusy(false);
         }
