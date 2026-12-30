@@ -30,11 +30,12 @@ def cycles_for_duration(duration_sec: float, bpm: float) -> int:
 
 
 def _stack_pattern(cycles: int) -> list[str]:
+    """layer stems; clip(1) + loopAt so each WAV fills the timeline once per pass."""
     lines = ["$: stack("]
     for key in STEM_KEYS:
         name = SAMPLE_NAMES[key]
         g = GAINS[key]
-        lines.append(f'  s("{name}").loopAt({cycles}).gain({g}),')
+        lines.append(f'  s("{name}").loopAt({cycles}).clip(1).gain({g}),')
     lines.append(")")
     return lines
 
@@ -60,14 +61,14 @@ def build_copypasta_code(
         f"// @title {title}",
         f"// @tempo {int(bpm) if bpm == int(bpm) else bpm}",
         f"// @length {cycles} cycles (~{dur_note} at default BPM)",
-        "// 1. Upload stems/ from the zip to any HTTPS folder",
-        '// 2. Replace BASE below (trailing slash required)',
+        "// EXPORT ONLY — silent until samples load from a real URL.",
+        "// 1. Upload stems/*.wav from the zip to HTTPS (or strudel.cc → Sounds → import folder)",
+        "// 2. Set BASE to that folder URL (trailing slash), then evaluate",
         'const BASE = "https://REPLACE_WITH_YOUR_STEM_FOLDER_URL/";',
         "",
         f"setcpm({cpm});",
         "",
-        "samples({",
-    ]
+        "await samples({",
     for key in STEM_KEYS:
         name = SAMPLE_NAMES[key]
         lines.append(f'  {name}: "{key}.wav",')
@@ -90,7 +91,7 @@ def build_player_code(
         f"// @title {title}",
         f"setcpm({cpm});",
         "",
-        "samples({",
+        "await samples({",
     ]
     for key in STEM_KEYS:
         name = SAMPLE_NAMES[key]
