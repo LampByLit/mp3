@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+import logging
 from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 
-import librosa
 import numpy as np
 
+from strudel_emit import wav_duration_sec
+
+logger = logging.getLogger(__name__)
 _CHROMA_NAMES = ["c", "cs", "d", "ds", "e", "f", "fs", "g", "gs", "a", "as", "b"]
+MAX_ANALYZE_SEC = 90.0
 
 
 @dataclass
@@ -20,6 +24,28 @@ class SymbolicSketch:
     drums: str
     bass: str
     onset_count: int
+
+
+def fallback_sketch(stem_dir: Path, bpm: float = 120.0) -> SymbolicSketch:
+    duration_sec = wav_duration_sec(stem_dir / "drums.wav")
+    cpm = bpm / 4.0
+    cycles = max(4, round(duration_sec / (60.0 / cpm)))
+    return SymbolicSketch(
+        bpm=bpm,
+        cycles=cycles,
+        duration_sec=duration_sec,
+        drums="bd ~ sd ~, ~ hh*8",
+        bass="a1 ~ e1 ~",
+        onset_count=0,
+    )
+
+
+def safe_analyze_symbolic(stem_dir: Path) -> SymbolicSketch:
+    try:
+        return analyze_symbolic(stem_dir)
+    except Exception:
+        logger.exception("symbolic analysis failed, using fallback sketch")
+        return fallback_sketch(stem_dir)
 
 
 def _classify_onset(y: np.ndarray, sr: int, t: float) -> str:
@@ -41,7 +67,6 @@ def _classify_onset(y: np.ndarray, sr: int, t: float) -> str:
 
 
 def _drums_one_bar(y: np.ndarray, sr: int, bpm: float, onsets: np.ndarray) -> str:
-    """One-cycle 808-friendly pattern (no chord brackets)."""
     bar_sec = 240.0 / bpm
     sixteenth = 60.0 / bpm / 4.0
     grid: dict[int, set[str]] = defaultdict(set)
@@ -59,7 +84,7 @@ def _drums_one_bar(y: np.ndarray, sr: int, bpm: float, onsets: np.ndarray) -> st
 
     kick = has(0, "bd") or has(1, "bd") or has(2, "bd")
     kick |= any(has(i, "bd") for i in range(3))
-    snare = has(4, "sd") or has(5, "sd") or has(6, "sd") or has(7, "sd")
+    snare = any(has(i, "sd") for i in range(4, 8))
     snare |= has(12, "sd") or has(13, "sd")
     if not snare:
         snare = any(has(i, "sd") for i in range(8, 16))
@@ -87,6 +112,8 @@ def _midi_to_strudel_note(midi: float) -> str | None:
 
 
 def _bass_root_from_chroma(y: np.ndarray, sr: int) -> str:
+    import librosa
+
     chroma = librosa.feature.chroma_cqt(y=y, sr=sr)
     if chroma.size == 0:
         return "a1"
@@ -95,6 +122,8 @@ def _bass_root_from_chroma(y: np.ndarray, sr: int) -> str:
 
 
 def _bass_one_bar(y: np.ndarray, sr: int, bpm: float) -> str:
+    import librosa
+
     f0, voiced_flag, _ = librosa.pyin(y, fmin=41, fmax=200, sr=sr)
     beat_sec = 60.0 / bpm
     duration = len(y) / sr
@@ -126,10 +155,16 @@ def _bass_one_bar(y: np.ndarray, sr: int, bpm: float) -> str:
 
 
 def analyze_symbolic(stem_dir: Path) -> SymbolicSketch:
+    import gc
+    import librosa
+
     drums_path = stem_dir / "drums.wav"
     bass_path = stem_dir / "bass.wav"
-    y_d, sr = librosa.load(drums_path, mono=True)
-    duration_sec = float(len(y_d) / sr)
+    duration_sec = wav_duration_sec(drums_path)
+
+    y_d, sr = librosa.load(
+        drums_path, mono=True, sr=22050, duration=MAX_ANALYZE_SEC, res_type="kaiser_fast"
+    )
 
     tempo, _ = librosa.beat.beat_track(y=y_d, sr=sr)
     bpm = float(np.atleast_1d(tempo)[0])
@@ -138,9 +173,15 @@ def analyze_symbolic(stem_dir: Path) -> SymbolicSketch:
 
     onsets = librosa.onset.onset_detect(y=y_d, sr=sr, units="time", backtrack=True)
     drums = _drums_one_bar(y_d, sr, bpm, onsets)
+    del y_d
+    gc.collect()
 
-    y_b, _ = librosa.load(bass_path, mono=True, sr=sr)
+    y_b, _ = librosa.load(
+        bass_path, mono=True, sr=sr, duration=MAX_ANALYZE_SEC, res_type="kaiser_fast"
+    )
     bass = _bass_one_bar(y_b, sr, bpm)
+    del y_b
+    gc.collect()
 
     cpm = bpm / 4.0
     cycles = max(4, round(duration_sec / (60.0 / cpm)))

@@ -19,7 +19,7 @@ from fastapi.staticfiles import StaticFiles
 from pipeline import DEFAULT_BPM, build_zip, process_upload
 from stem_jobs import TTL_SEC, create_job, hosted_sample_urls, job_stem_path, manifest_url
 from strudel_emit import build_player_code, build_strudel_json
-from symbolic import analyze_symbolic
+from symbolic import safe_analyze_symbolic
 from strudel_symbolic_emit import emit_symbolic
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -70,7 +70,7 @@ def _finish_conversion(
     job_id = create_job(stem_dir)
     urls = hosted_sample_urls(origin, job_id)
 
-    sketch = analyze_symbolic(stem_dir)
+    sketch = safe_analyze_symbolic(stem_dir)
     code = emit_symbolic(sketch, title=title)
 
     zip_bytes = build_zip(
@@ -100,8 +100,16 @@ def _finish_conversion(
 
 
 @app.get("/api/health")
-def health() -> dict[str, str]:
-    return {"status": "ok"}
+def health() -> dict[str, object]:
+    checks: dict[str, object] = {"status": "ok", "frontend": FRONTEND.is_dir()}
+    try:
+        import librosa  # noqa: F401
+
+        checks["librosa"] = True
+    except Exception as exc:
+        checks["librosa"] = False
+        checks["librosaError"] = str(exc)
+    return checks
 
 
 @app.get("/api/jobs/{job_id}/stems/{filename}")
