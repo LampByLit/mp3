@@ -17,8 +17,8 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from pipeline import DEFAULT_BPM, build_zip, process_upload
-from stem_jobs import TTL_SEC, create_job, hosted_sample_urls, job_stem_path
-from strudel_emit import build_copypasta_code, build_player_code
+from stem_jobs import TTL_SEC, create_job, hosted_sample_urls, job_stem_path, manifest_url
+from strudel_emit import build_copypasta_code, build_player_code, build_strudel_json
 
 ROOT = Path(__file__).resolve().parent.parent
 FRONTEND = ROOT / "frontend"
@@ -67,6 +67,7 @@ def _finish_conversion(
     origin = _public_origin(request)
     job_id = create_job(stem_dir)
     urls = hosted_sample_urls(origin, job_id)
+    manifest = manifest_url(origin, job_id)
     zip_bytes = build_zip(
         stem_dir,
         title=title,
@@ -74,13 +75,14 @@ def _finish_conversion(
         cycles=cycles,
         duration_sec=duration_sec,
         hosted_urls=urls,
+        samples_manifest_url=manifest,
     )
     code = build_copypasta_code(
         bpm=DEFAULT_BPM,
         title=title,
         cycles=cycles,
         duration_sec=duration_sec,
-        hosted_urls=urls,
+        samples_manifest_url=manifest,
     )
     return {
         "title": title,
@@ -90,6 +92,8 @@ def _finish_conversion(
         "code": code,
         "playCode": code,
         "jobId": job_id,
+        "stemUrls": urls,
+        "samplesManifestUrl": manifest,
         "stemsExpireSec": TTL_SEC,
         "zipBase64": base64.standard_b64encode(zip_bytes).decode("ascii"),
         "zipName": f"{slug}-strudel.zip",
@@ -106,7 +110,22 @@ def serve_stem(job_id: str, filename: str) -> FileResponse:
     path = job_stem_path(job_id, filename)
     if path is None:
         raise HTTPException(404, "Stem expired or not found — convert again")
-    return FileResponse(path, media_type="audio/wav", filename=filename)
+    return FileResponse(
+        path,
+        media_type="audio/wav",
+        filename=filename,
+        headers={"Accept-Ranges": "bytes", "Cache-Control": "public, max-age=3600"},
+    )
+
+
+@app.get("/api/jobs/{job_id}/strudel.json")
+def serve_job_manifest(job_id: str, request: Request) -> JSONResponse:
+    if job_stem_path(job_id, "drums.wav") is None:
+        raise HTTPException(404, "Stem job expired or not found — convert again")
+    origin = _public_origin(request)
+    base = f"{origin}/api/jobs/{job_id}/stems/"
+    body = build_strudel_json(base)
+    return JSONResponse(body, headers={"Access-Control-Allow-Origin": "*"})
 
 
 @app.post("/api/convert")

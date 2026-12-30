@@ -310,6 +310,13 @@
         transform: translateX(-50%) translateY(0);
         opacity: 1;
       }
+
+      .audio-hint {
+        margin: 0;
+        font-size: 13px;
+        color: var(--md-sys-color-on-surface-variant);
+        text-align: left;
+      }
     </style>
   </head>
   <body>
@@ -378,13 +385,27 @@
           </button>
         </div>
 
+        <article class="card" id="audioPanel">
+          <h2 class="card-label">Listen first</h2>
+          <div class="card-body">
+            <p class="audio-hint">Demixed stems as normal audio. If this is silent, the separation failed.</p>
+            <div class="actions" style="margin-top: 12px">
+              <button type="button" class="btn btn-filled" id="playMix">
+                <span class="material-symbols-outlined">play_arrow</span>
+                Play mix
+              </button>
+              <button type="button" class="btn btn-tonal" id="stopMix">Stop</button>
+            </div>
+          </div>
+        </article>
+
         <article class="card" id="playerPanel">
-          <h2 class="card-label">Player</h2>
+          <h2 class="card-label">Strudel editor</h2>
           <div class="card-body" id="replHost"></div>
         </article>
 
         <article class="card" id="codePanel">
-          <h2 class="card-label">Strudel — copy into strudel.cc or play below</h2>
+          <h2 class="card-label">Strudel code (strudel.cc)</h2>
           <div class="card-body">
             <textarea id="code" readonly spellcheck="false"></textarea>
           </div>
@@ -423,6 +444,48 @@
       let zipBlob = null;
       let zipName = "song-strudel.zip";
       let snackTimer;
+      let stemPlayers = [];
+
+      const playMixBtn = document.getElementById("playMix");
+      const stopMixBtn = document.getElementById("stopMix");
+
+      function resetStemPlayers() {
+        stemPlayers.forEach((a) => {
+          a.pause();
+          a.src = "";
+        });
+        stemPlayers = [];
+      }
+
+      function bindStemPlayers(urls) {
+        resetStemPlayers();
+        if (!urls) return;
+        for (const key of ["drums", "bass", "other", "vocals"]) {
+          const url = urls[key];
+          if (!url) continue;
+          const a = new Audio(url);
+          a.crossOrigin = "anonymous";
+          a.preload = "auto";
+          stemPlayers.push(a);
+        }
+      }
+
+      playMixBtn.addEventListener("click", async () => {
+        if (!stemPlayers.length) return;
+        try {
+          await Promise.all(stemPlayers.map((a) => a.play()));
+          snack("Playing mix");
+        } catch (e) {
+          snack("Could not play — stems may have expired; convert again");
+        }
+      });
+
+      stopMixBtn.addEventListener("click", () => {
+        stemPlayers.forEach((a) => {
+          a.pause();
+          a.currentTime = 0;
+        });
+      });
 
       function setStatus(msg, isError = false) {
         statusEl.textContent = msg;
@@ -566,6 +629,7 @@
         if (!file) return;
 
         zipBlob = null;
+        resetStemPlayers();
         downloadBtn.disabled = true;
         copyBtn.disabled = true;
         openStrudelBtn.disabled = true;
@@ -582,6 +646,7 @@
           zipBlob = new Blob([bin], { type: "application/zip" });
           zipName = data.zipName || "song-strudel.zip";
 
+          bindStemPlayers(data.stemUrls);
           codeEl.value = data.playCode || data.code;
           downloadBtn.disabled = false;
           copyBtn.disabled = false;

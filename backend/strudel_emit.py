@@ -30,18 +30,17 @@ def cycles_for_duration(duration_sec: float, bpm: float) -> int:
 
 
 def _stack_pattern(cycles: int) -> list[str]:
-    """layer stems; clip(1) + loopAt so each WAV fills the timeline once per pass."""
     lines = ["$: stack("]
     for key in STEM_KEYS:
         name = SAMPLE_NAMES[key]
         g = GAINS[key]
-        lines.append(f'  s("{name}").loopAt({cycles}).clip(1).gain({g}),')
+        lines.append(f'  s("{name}").loopAt({cycles}).gain({g}),')
     lines.append(")")
     return lines
 
 
 def build_strudel_json(stems_dir: str = "stems/") -> dict[str, Any]:
-    base = stems_dir if stems_dir.endswith("/") else f"{stems_dir}/"
+    base = stems_dir if str(stems_dir).endswith("/") else f"{stems_dir}/"
     manifest: dict[str, Any] = {"_base": base}
     for key in STEM_KEYS:
         manifest[SAMPLE_NAMES[key]] = f"{key}.wav"
@@ -54,33 +53,32 @@ def build_copypasta_code(
     cycles: int = 32,
     duration_sec: float = 0.0,
     hosted_urls: dict[str, str] | None = None,
+    samples_manifest_url: str | None = None,
 ) -> str:
-    """Strudel for strudel.cc — use hosted_urls (HTTPS wav) or zip + manual hosting."""
+    """Strudel for strudel.cc — prefer samples_manifest_url (strudel.json on our host)."""
     cpm = bpm / 4.0
     dur_note = f"{duration_sec:.1f}s" if duration_sec else "full track"
     lines = [
         f"// @title {title}",
         f"// @tempo {int(bpm) if bpm == int(bpm) else bpm}",
         f"// @length {cycles} cycles (~{dur_note} at default BPM)",
+        "// Demixed stems (your song). In strudel.cc: evaluate, then press play.",
     ]
-    if hosted_urls:
-        lines.append("// Stems hosted on the converter (~1 hour). Paste into strudel.cc and play.")
-    else:
-        lines.extend(
-            [
-                "// Offline zip: upload stems/*.wav somewhere public, or strudel.cc → Sounds → import folder.",
-                "// Then paste full HTTPS URLs into await samples({ ... }) below.",
-            ]
-        )
-    lines.extend(["", f"setcpm({cpm});", "", "await samples({"])
-    for key in STEM_KEYS:
-        name = SAMPLE_NAMES[key]
-        if hosted_urls and key in hosted_urls:
+    if samples_manifest_url:
+        lines.append("// Stems URL valid ~1 hour on this app.")
+    lines.extend(["", f"setcpm({cpm});", ""])
+    if samples_manifest_url:
+        url = samples_manifest_url.replace("\\", "\\\\").replace('"', '\\"')
+        lines.append(f'await samples("{url}");')
+    elif hosted_urls:
+        lines.extend(["await samples({"])
+        for key in STEM_KEYS:
+            name = SAMPLE_NAMES[key]
             url = hosted_urls[key].replace("\\", "\\\\").replace('"', '\\"')
             lines.append(f'  {name}: "{url}",')
-        else:
-            lines.append(f'  {name}: "PASTE_HTTPS_URL_FOR_{key}.wav",')
-    lines.append("});")
+        lines.append("});")
+    else:
+        lines.append('await samples("PASTE_STRUDEL_JSON_URL");')
     lines.append("")
     lines.extend(_stack_pattern(cycles))
     lines.append("")
@@ -119,6 +117,7 @@ def write_bundle_files(
     cycles: int,
     duration_sec: float,
     hosted_urls: dict[str, str] | None = None,
+    samples_manifest_url: str | None = None,
 ) -> Path:
     out_dir.mkdir(parents=True, exist_ok=True)
     stems = out_dir / "stems"
@@ -131,6 +130,7 @@ def write_bundle_files(
             cycles=cycles,
             duration_sec=duration_sec,
             hosted_urls=hosted_urls,
+            samples_manifest_url=samples_manifest_url,
         ),
         encoding="utf-8",
     )
