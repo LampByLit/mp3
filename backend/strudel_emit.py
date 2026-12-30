@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import wave
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +14,29 @@ SAMPLE_NAMES = {
     "other": "other_stem",
     "vocals": "vocals_stem",
 }
+GAINS = {"drums": 0.9, "bass": 0.85, "vocals": 0.95, "other": 0.75}
+
+
+def wav_duration_sec(path: Path) -> float:
+    with wave.open(str(path), "rb") as wf:
+        return wf.getnframes() / float(wf.getframerate())
+
+
+def cycles_for_duration(duration_sec: float, bpm: float) -> int:
+    """Strudel cycles so loopAt(cycles) spans the full stem (setcpm = bpm/4)."""
+    cpm = bpm / 4.0
+    sec_per_cycle = 60.0 / cpm
+    return max(1, round(duration_sec / sec_per_cycle))
+
+
+def _stack_pattern(cycles: int) -> list[str]:
+    lines = ["$: stack("]
+    for key in STEM_KEYS:
+        name = SAMPLE_NAMES[key]
+        g = GAINS[key]
+        lines.append(f'  s("{name}").loopAt({cycles}).gain({g}),')
+    lines.append(")")
+    return lines
 
 
 def build_strudel_json(stems_dir: str = "stems/") -> dict[str, Any]:
@@ -23,13 +47,21 @@ def build_strudel_json(stems_dir: str = "stems/") -> dict[str, Any]:
     return manifest
 
 
-def build_copypasta_code(bpm: float = 120.0, title: str = "Imported track") -> str:
-    """Portable Strudel: user sets BASE to a public URL of the zip's stems folder."""
+def build_copypasta_code(
+    bpm: float = 120.0,
+    title: str = "Imported track",
+    cycles: int = 32,
+    duration_sec: float = 0.0,
+) -> str:
+    """Portable Strudel: set BASE to a public URL of the zip stems/ folder."""
     cpm = bpm / 4.0
+    dur_note = f"{duration_sec:.1f}s" if duration_sec else "full track"
     lines = [
         f"// @title {title}",
         f"// @tempo {int(bpm) if bpm == int(bpm) else bpm}",
-        "// Host the stems/ folder from the download zip, then set BASE:",
+        f"// @length {cycles} cycles (~{dur_note} at default BPM)",
+        "// 1. Upload stems/ from the zip to any HTTPS folder",
+        '// 2. Replace BASE below (trailing slash required)',
         'const BASE = "https://REPLACE_WITH_YOUR_STEM_FOLDER_URL/";',
         "",
         f"setcpm({cpm});",
@@ -41,18 +73,18 @@ def build_copypasta_code(bpm: float = 120.0, title: str = "Imported track") -> s
         lines.append(f'  {name}: "{key}.wav",')
     lines.append("}, BASE);")
     lines.append("")
-    lines.append("// Demixed remake — tweak gains and swap symbolic patterns later")
-    gains = {"drums": 0.9, "bass": 0.85, "vocals": 0.95, "other": 0.75}
-    for key in STEM_KEYS:
-        name = SAMPLE_NAMES[key]
-        g = gains[key]
-        lines.append(f'$: s("{name}").gain({g})')
+    lines.extend(_stack_pattern(cycles))
     lines.append("")
     return "\n".join(lines)
 
 
-def build_player_code(sample_urls: dict[str, str], bpm: float = 120.0, title: str = "Imported track") -> str:
-    """Strudel for in-browser playback with absolute sample URLs (e.g. blob:)."""
+def build_player_code(
+    sample_urls: dict[str, str],
+    bpm: float = 120.0,
+    title: str = "Imported track",
+    cycles: int = 32,
+) -> str:
+    """In-browser playback with full URLs (blob: or https:)."""
     cpm = bpm / 4.0
     lines = [
         f"// @title {title}",
@@ -62,25 +94,30 @@ def build_player_code(sample_urls: dict[str, str], bpm: float = 120.0, title: st
     ]
     for key in STEM_KEYS:
         name = SAMPLE_NAMES[key]
-        url = sample_urls.get(key, "")
+        url = sample_urls.get(key, "").replace("\\", "\\\\").replace('"', '\\"')
         lines.append(f'  {name}: "{url}",')
     lines.append("});")
     lines.append("")
-    gains = {"drums": 0.9, "bass": 0.85, "vocals": 0.95, "other": 0.75}
-    for key in STEM_KEYS:
-        name = SAMPLE_NAMES[key]
-        g = gains[key]
-        lines.append(f'$: s("{name}").gain({g})')
+    lines.extend(_stack_pattern(cycles))
     lines.append("")
     return "\n".join(lines)
 
 
-def write_bundle_files(out_dir: Path, bpm: float, title: str) -> Path:
+def write_bundle_files(
+    out_dir: Path,
+    bpm: float,
+    title: str,
+    cycles: int,
+    duration_sec: float,
+) -> Path:
     out_dir.mkdir(parents=True, exist_ok=True)
     stems = out_dir / "stems"
     stems.mkdir(exist_ok=True)
     copy_path = out_dir / "song.strudel.js"
-    copy_path.write_text(build_copypasta_code(bpm=bpm, title=title), encoding="utf-8")
+    copy_path.write_text(
+        build_copypasta_code(bpm=bpm, title=title, cycles=cycles, duration_sec=duration_sec),
+        encoding="utf-8",
+    )
     json_path = out_dir / "strudel.json"
     json_path.write_text(json.dumps(build_strudel_json("stems/"), indent=2), encoding="utf-8")
     return copy_path

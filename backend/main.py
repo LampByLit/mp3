@@ -57,13 +57,17 @@ async def convert(file: UploadFile = File(...)) -> JSONResponse:
             raise HTTPException(413, "Max upload 80 MB for now")
         dest.write_bytes(data)
 
-        zip_bytes, copy_code = process_upload(dest, title=title, bpm=DEFAULT_BPM)
+        zip_bytes, copy_code, duration_sec, cycles = process_upload(
+            dest, title=title, bpm=DEFAULT_BPM
+        )
         import base64
 
         return JSONResponse(
             {
                 "title": title,
                 "bpm": DEFAULT_BPM,
+                "cycles": cycles,
+                "durationSec": round(duration_sec, 2),
                 "code": copy_code,
                 "zipBase64": base64.standard_b64encode(zip_bytes).decode("ascii"),
                 "zipName": f"{_slug(file.filename)}-strudel.zip",
@@ -82,10 +86,11 @@ async def player_code(body: dict) -> JSONResponse:
     """Build Strudel with blob/http URLs for the embedded player."""
     urls = body.get("sampleUrls") or {}
     bpm = float(body.get("bpm") or DEFAULT_BPM)
+    cycles = int(body.get("cycles") or 32)
     title = str(body.get("title") or "Imported track")
     if not all(k in urls for k in ("drums", "bass", "other", "vocals")):
         raise HTTPException(400, "sampleUrls must include drums, bass, other, vocals")
-    code = build_player_code(urls, bpm=bpm, title=title)
+    code = build_player_code(urls, bpm=bpm, title=title, cycles=cycles)
     return JSONResponse({"code": code})
 
 

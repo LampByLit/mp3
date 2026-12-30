@@ -7,7 +7,7 @@ import subprocess
 import zipfile
 from pathlib import Path
 
-from strudel_emit import STEM_KEYS, write_bundle_files
+from strudel_emit import STEM_KEYS, wav_duration_sec, cycles_for_duration, build_copypasta_code, write_bundle_files
 
 DEFAULT_BPM = 120.0
 
@@ -49,7 +49,13 @@ def run_demucs(input_path: Path, work_dir: Path) -> Path:
     return stem_dir
 
 
-def build_zip(stem_dir: Path, title: str, bpm: float = DEFAULT_BPM) -> bytes:
+def build_zip(
+    stem_dir: Path,
+    title: str,
+    bpm: float = DEFAULT_BPM,
+    cycles: int = 32,
+    duration_sec: float = 0.0,
+) -> bytes:
     bundle = stem_dir.parent / "bundle"
     if bundle.exists():
         shutil.rmtree(bundle)
@@ -58,7 +64,7 @@ def build_zip(stem_dir: Path, title: str, bpm: float = DEFAULT_BPM) -> bytes:
     stems_dest.mkdir()
     for name in STEM_KEYS:
         shutil.copy2(stem_dir / f"{name}.wav", stems_dest / f"{name}.wav")
-    write_bundle_files(bundle, bpm=bpm, title=title)
+    write_bundle_files(bundle, bpm=bpm, title=title, cycles=cycles, duration_sec=duration_sec)
     readme = bundle / "README.txt"
     readme.write_text(
         "song.strudel.js — paste into https://strudel.cc (set BASE to your hosted stems/ URL)\n"
@@ -74,11 +80,17 @@ def build_zip(stem_dir: Path, title: str, bpm: float = DEFAULT_BPM) -> bytes:
     return zip_path.read_bytes()
 
 
-def process_upload(input_path: Path, title: str, bpm: float = DEFAULT_BPM) -> tuple[bytes, str]:
+def process_upload(
+    input_path: Path, title: str, bpm: float = DEFAULT_BPM
+) -> tuple[bytes, str, float, int]:
     work = input_path.parent
     stem_dir = run_demucs(input_path, work)
-    from strudel_emit import build_copypasta_code
-
-    code = build_copypasta_code(bpm=bpm, title=title)
-    zip_bytes = build_zip(stem_dir, title=title, bpm=bpm)
-    return zip_bytes, code
+    duration_sec = wav_duration_sec(stem_dir / "drums.wav")
+    cycles = cycles_for_duration(duration_sec, bpm)
+    code = build_copypasta_code(
+        bpm=bpm, title=title, cycles=cycles, duration_sec=duration_sec
+    )
+    zip_bytes = build_zip(
+        stem_dir, title=title, bpm=bpm, cycles=cycles, duration_sec=duration_sec
+    )
+    return zip_bytes, code, duration_sec, cycles
