@@ -325,7 +325,7 @@
     </header>
 
     <main>
-      <p class="supporting">Local demix · zip + Strudel · nothing stored on server</p>
+      <p class="supporting">Demix → symbolic 808/synth Strudel (works on strudel.cc, no sample hosting)</p>
 
       <section class="upload-surface">
         <div class="actions">
@@ -655,9 +655,10 @@
           mountRepl(data.playCode || data.code);
           resultsEl.hidden = false;
           progressPanel.hidden = true;
-          const mins = Math.round((data.stemsExpireSec || 3600) / 60);
-          setStatus(`Stems hosted ~${mins} min — player and strudel.cc copy use live URLs.`);
-          snack("Ready — press play in the editor");
+          setStatus(
+            `Symbolic sketch @ ${data.bpm} BPM · ${data.cycles} cycles. Copy → strudel.cc → evaluate → play.`,
+          );
+          snack("Ready");
         } catch (e) {
           setStatus(e.message || String(e), true);
           setProgress({

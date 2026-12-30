@@ -91,6 +91,7 @@ def build_zip(
     duration_sec: float = 0.0,
     hosted_urls: dict[str, str] | None = None,
     samples_manifest_url: str | None = None,
+    symbolic_code: str | None = None,
 ) -> bytes:
     bundle = stem_dir.parent / "bundle"
     if bundle.exists():
@@ -108,6 +109,7 @@ def build_zip(
         duration_sec=duration_sec,
         hosted_urls=hosted_urls,
         samples_manifest_url=samples_manifest_url,
+        symbolic_code=symbolic_code,
     )
     readme = bundle / "README.txt"
     readme.write_text(

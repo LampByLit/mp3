@@ -18,7 +18,9 @@ from fastapi.staticfiles import StaticFiles
 
 from pipeline import DEFAULT_BPM, build_zip, process_upload
 from stem_jobs import TTL_SEC, create_job, hosted_sample_urls, job_stem_path, manifest_url
-from strudel_emit import build_copypasta_code, build_player_code, build_strudel_json
+from strudel_emit import build_player_code, build_strudel_json
+from symbolic import analyze_symbolic
+from strudel_symbolic_emit import emit_symbolic
 
 ROOT = Path(__file__).resolve().parent.parent
 FRONTEND = ROOT / "frontend"
@@ -67,33 +69,30 @@ def _finish_conversion(
     origin = _public_origin(request)
     job_id = create_job(stem_dir)
     urls = hosted_sample_urls(origin, job_id)
-    manifest = manifest_url(origin, job_id)
+
+    sketch = analyze_symbolic(stem_dir)
+    code = emit_symbolic(sketch, title=title)
+
     zip_bytes = build_zip(
         stem_dir,
         title=title,
-        bpm=DEFAULT_BPM,
-        cycles=cycles,
-        duration_sec=duration_sec,
-        hosted_urls=urls,
-        samples_manifest_url=manifest,
-    )
-    code = build_copypasta_code(
-        bpm=DEFAULT_BPM,
-        title=title,
-        cycles=cycles,
-        duration_sec=duration_sec,
-        samples_manifest_url=manifest,
+        bpm=sketch.bpm,
+        cycles=sketch.cycles,
+        duration_sec=sketch.duration_sec,
+        hosted_urls=None,
+        samples_manifest_url=None,
+        symbolic_code=code,
     )
     return {
         "title": title,
-        "bpm": DEFAULT_BPM,
-        "cycles": cycles,
-        "durationSec": round(duration_sec, 2),
+        "bpm": sketch.bpm,
+        "cycles": sketch.cycles,
+        "durationSec": round(sketch.duration_sec, 2),
+        "mode": "symbolic",
         "code": code,
         "playCode": code,
         "jobId": job_id,
         "stemUrls": urls,
-        "samplesManifestUrl": manifest,
         "stemsExpireSec": TTL_SEC,
         "zipBase64": base64.standard_b64encode(zip_bytes).decode("ascii"),
         "zipName": f"{slug}-strudel.zip",

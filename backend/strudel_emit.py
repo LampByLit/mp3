@@ -118,22 +118,26 @@ def write_bundle_files(
     duration_sec: float,
     hosted_urls: dict[str, str] | None = None,
     samples_manifest_url: str | None = None,
+    symbolic_code: str | None = None,
 ) -> Path:
     out_dir.mkdir(parents=True, exist_ok=True)
     stems = out_dir / "stems"
     stems.mkdir(exist_ok=True)
     copy_path = out_dir / "song.strudel.js"
-    copy_path.write_text(
-        build_copypasta_code(
-            bpm=bpm,
-            title=title,
-            cycles=cycles,
-            duration_sec=duration_sec,
-            hosted_urls=hosted_urls,
-            samples_manifest_url=samples_manifest_url,
-        ),
-        encoding="utf-8",
-    )
+    if symbolic_code:
+        copy_path.write_text(symbolic_code, encoding="utf-8")
+    else:
+        copy_path.write_text(
+            build_copypasta_code(
+                bpm=bpm,
+                title=title,
+                cycles=cycles,
+                duration_sec=duration_sec,
+                hosted_urls=hosted_urls,
+                samples_manifest_url=samples_manifest_url,
+            ),
+            encoding="utf-8",
+        )
     json_path = out_dir / "strudel.json"
     json_path.write_text(json.dumps(build_strudel_json("stems/"), indent=2), encoding="utf-8")
     return copy_path
